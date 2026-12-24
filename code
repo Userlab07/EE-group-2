@@ -1,0 +1,540 @@
+#include <Servo.h>
+
+// =====================================
+// 1. SERVO MOTORS
+// =====================================
+
+Servo radarServo;
+Servo wiperServo;
+
+const int radarPin = 9;
+const int wiperPin = 4;
+
+const int radarCenter = 90;
+const int radarLeft = 150;
+const int radarRight = 30;
+
+// =====================================
+// 2. L298N MOTOR DRIVER
+// =====================================
+
+const int ena = 5;
+const int in1 = 6;
+const int in2 = 7;
+
+const int in3 = 8;
+const int in4 = 12;
+const int enb = 3;
+
+const int motorSpeed = 180;
+
+// =====================================
+// 3. ULTRASONIC SENSOR
+// =====================================
+
+const int trigPin = 10;
+const int echoPin = 11;
+
+const int obstacleLimit = 25;
+
+const unsigned long echoTimeout = 25000;
+
+// =====================================
+// 4. WIPER SETTINGS
+// =====================================
+
+int wiperAngle = 90;
+int wiperDirection = 1;
+
+const int wiperMin = 60;
+const int wiperMax = 120;
+
+unsigned long previousWiperTime = 0;
+
+bool cleaningActive = false;
+
+// =====================================
+// 5. ROBOT STATES
+// =====================================
+
+enum RobotState {
+  DRIVING,
+  REVERSING,
+  SCAN_LEFT,
+  SCAN_RIGHT,
+  CENTER_RADAR,
+  TURNING,
+  TURN_PAUSE,
+  SENSOR_HALT
+};
+
+RobotState currentState = DRIVING;
+
+unsigned long stateStartTime = 0;
+unsigned long previousSensorTime = 0;
+
+const unsigned long sensorInterval = 100;
+
+const unsigned long reverseTime = 350;
+const unsigned long scanTime = 400;
+const unsigned long centerTime = 300;
+const unsigned long turnTime = 500;
+const unsigned long pauseTime = 200;
+
+int leftDistance = -1;
+int rightDistance = -1;
+
+int invalidReadings = 0;
+
+bool turningLeft = false;
+
+// =====================================
+// 6. SETUP
+// =====================================
+
+void setup() {
+
+  Serial.begin(115200);
+
+  radarServo.attach(radarPin);
+  wiperServo.attach(wiperPin);
+
+  radarServo.write(radarCenter);
+  wiperServo.write(90);
+
+  pinMode(ena, OUTPUT);
+  pinMode(in1, OUTPUT);
+  pinMode(in2, OUTPUT);
+
+  pinMode(enb, OUTPUT);
+  pinMode(in3, OUTPUT);
+  pinMode(in4, OUTPUT);
+
+  pinMode(trigPin, OUTPUT);
+  pinMode(echoPin, INPUT);
+
+  digitalWrite(trigPin, LOW);
+
+  stopRobot();
+
+  delay(500);
+
+  Serial.println("Cleaning Robot Ready");
+}
+
+// =====================================
+// 7. DISTANCE MEASUREMENT
+// =====================================
+
+int getDistance() {
+
+  digitalWrite(trigPin, LOW);
+  delayMicroseconds(2);
+
+  digitalWrite(trigPin, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(trigPin, LOW);
+
+  unsigned long duration =
+    pulseIn(echoPin, HIGH, echoTimeout);
+
+  if (duration == 0) {
+    return -1;
+  }
+
+  int distance = duration * 0.0343 / 2;
+
+  return distance;
+}
+
+// =====================================
+// 8. MOTOR CONTROL
+// =====================================
+
+void forward() {
+
+  digitalWrite(in1, HIGH);
+  digitalWrite(in2, LOW);
+
+  digitalWrite(in3, HIGH);
+  digitalWrite(in4, LOW);
+
+  analogWrite(ena, motorSpeed);
+  analogWrite(enb, motorSpeed);
+}
+
+void backward() {
+
+  digitalWrite(in1, LOW);
+  digitalWrite(in2, HIGH);
+
+  digitalWrite(in3, LOW);
+  digitalWrite(in4, HIGH);
+
+  analogWrite(ena, motorSpeed);
+  analogWrite(enb, motorSpeed);
+}
+
+void stopRobot() {
+
+  digitalWrite(in1, LOW);
+  digitalWrite(in2, LOW);
+
+  digitalWrite(in3, LOW);
+  digitalWrite(in4, LOW);
+
+  analogWrite(ena, 0);
+  analogWrite(enb, 0);
+}
+
+void turnLeft() {
+
+  digitalWrite(in1, LOW);
+  digitalWrite(in2, HIGH);
+
+  digitalWrite(in3, HIGH);
+  digitalWrite(in4, LOW);
+
+  analogWrite(ena, motorSpeed);
+  analogWrite(enb, motorSpeed);
+}
+
+void turnRight() {
+
+  digitalWrite(in1, HIGH);
+  digitalWrite(in2, LOW);
+
+  digitalWrite(in3, LOW);
+  digitalWrite(in4, HIGH);
+
+  analogWrite(ena, motorSpeed);
+  analogWrite(enb, motorSpeed);
+}
+
+// =====================================
+// 9. WIPER SERVO CONTROL
+// =====================================
+
+void updateWiper() {
+
+  if (!cleaningActive) {
+    return;
+  }
+
+  unsigned long currentTime = millis();
+
+  if (currentTime - previousWiperTime >= 20) {
+
+    previousWiperTime = currentTime;
+
+    wiperAngle += wiperDirection;
+
+    if (wiperAngle >= wiperMax) {
+
+      wiperAngle = wiperMax;
+      wiperDirection = -1;
+    }
+
+    if (wiperAngle <= wiperMin) {
+
+      wiperAngle = wiperMin;
+      wiperDirection = 1;
+    }
+
+    wiperServo.write(wiperAngle);
+  }
+}
+
+// =====================================
+// 10. START OBSTACLE AVOIDANCE
+// =====================================
+
+void startAvoidance() {
+
+  Serial.println("OBSTACLE DETECTED!");
+
+  stopRobot();
+
+  cleaningActive = true;
+
+  backward();
+
+  currentState = REVERSING;
+  stateStartTime = millis();
+}
+
+// =====================================
+// 11. RADAR SCANNING
+// =====================================
+
+void startLeftScan() {
+
+  stopRobot();
+
+  radarServo.write(radarLeft);
+
+  currentState = SCAN_LEFT;
+  stateStartTime = millis();
+}
+
+void startRightScan() {
+
+  radarServo.write(radarRight);
+
+  currentState = SCAN_RIGHT;
+  stateStartTime = millis();
+}
+
+void centerRadar() {
+
+  radarServo.write(radarCenter);
+
+  currentState = CENTER_RADAR;
+  stateStartTime = millis();
+}
+
+// =====================================
+// 12. CHOOSE TURNING DIRECTION
+// =====================================
+
+void chooseDirection() {
+
+  Serial.print("Left distance: ");
+  Serial.println(leftDistance);
+
+  Serial.print("Right distance: ");
+  Serial.println(rightDistance);
+
+  // Both readings invalid
+  if (leftDistance < 0 && rightDistance < 0) {
+
+    Serial.println("Both sensor readings invalid!");
+
+    stopRobot();
+
+    cleaningActive = false;
+
+    currentState = SENSOR_HALT;
+
+    return;
+  }
+
+  // Both directions appear blocked
+  if (leftDistance >= 0 &&
+      rightDistance >= 0 &&
+      leftDistance <= obstacleLimit &&
+      rightDistance <= obstacleLimit) {
+
+    Serial.println("No clear path detected!");
+
+    stopRobot();
+
+    cleaningActive = false;
+
+    currentState = SENSOR_HALT;
+
+    return;
+  }
+
+  // Left reading invalid: choose valid right side
+  if (leftDistance < 0) {
+    turningLeft = false;
+  }
+
+  // Right reading invalid: choose valid left side
+  else if (rightDistance < 0) {
+    turningLeft = true;
+  }
+
+  // Choose the side with more space
+  else {
+    turningLeft = (leftDistance > rightDistance);
+  }
+
+  if (turningLeft) {
+
+    Serial.println("Turning LEFT");
+
+    turnLeft();
+  }
+
+  else {
+
+    Serial.println("Turning RIGHT");
+
+    turnRight();
+  }
+
+  currentState = TURNING;
+  stateStartTime = millis();
+}
+
+// =====================================
+// 13. MAIN ROBOT CONTROL
+// =====================================
+
+void loop() {
+
+  unsigned long currentTime = millis();
+
+  // Update wiper independently of robot state
+  updateWiper();
+
+  switch (currentState) {
+
+    // -------------------------------
+    // NORMAL DRIVING
+    // -------------------------------
+
+    case DRIVING:
+
+      if (currentTime - previousSensorTime >= sensorInterval) {
+
+        previousSensorTime = currentTime;
+
+        int frontDistance = getDistance();
+
+        Serial.print("Front Distance: ");
+        Serial.println(frontDistance);
+
+        if (frontDistance < 0) {
+
+          invalidReadings++;
+
+          if (invalidReadings >= 3) {
+
+            Serial.println("Front sensor error!");
+
+            stopRobot();
+            cleaningActive = false;
+
+            currentState = SENSOR_HALT;
+          }
+        }
+
+        else {
+
+          invalidReadings = 0;
+
+          if (frontDistance <= obstacleLimit) {
+
+            startAvoidance();
+          }
+
+          else {
+
+            cleaningActive = true;
+            forward();
+          }
+        }
+      }
+
+      break;
+
+    // -------------------------------
+    // REVERSING
+    // -------------------------------
+
+    case REVERSING:
+
+      if (currentTime - stateStartTime >= reverseTime) {
+
+        stopRobot();
+
+        startLeftScan();
+      }
+
+      break;
+
+    // -------------------------------
+    // SCAN LEFT
+    // -------------------------------
+
+    case SCAN_LEFT:
+
+      if (currentTime - stateStartTime >= scanTime) {
+
+        leftDistance = getDistance();
+
+        Serial.print("Left: ");
+        Serial.println(leftDistance);
+
+        startRightScan();
+      }
+
+      break;
+
+    // -------------------------------
+    // SCAN RIGHT
+    // -------------------------------
+
+    case SCAN_RIGHT:
+
+      if (currentTime - stateStartTime >= scanTime) {
+
+        rightDistance = getDistance();
+
+        Serial.print("Right: ");
+        Serial.println(rightDistance);
+
+        centerRadar();
+      }
+
+      break;
+
+    // -------------------------------
+    // CENTER RADAR
+    // -------------------------------
+
+    case CENTER_RADAR:
+
+      if (currentTime - stateStartTime >= centerTime) {
+
+        chooseDirection();
+      }
+
+      break;
+
+    // -------------------------------
+    // TURNING
+    // -------------------------------
+
+    case TURNING:
+
+      if (currentTime - stateStartTime >= turnTime) {
+
+        stopRobot();
+
+        currentState = TURN_PAUSE;
+        stateStartTime = millis();
+      }
+
+      break;
+
+    // -------------------------------
+    // PAUSE AFTER TURNING
+    // -------------------------------
+
+    case TURN_PAUSE:
+
+      if (currentTime - stateStartTime >= pauseTime) {
+
+        currentState = DRIVING;
+
+        previousSensorTime = 0;
+      }
+
+      break;
+
+    // -------------------------------
+    // SAFETY HALT
+    // -------------------------------
+
+    case SENSOR_HALT:
+
+      stopRobot();
+      cleaningActive = false;
+
+      break;
+  }
+}
